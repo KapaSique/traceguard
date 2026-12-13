@@ -1,0 +1,373 @@
+modules:
+  rovo:agent:
+    - key: traceguard-auditor
+      name: TraceGuard Auditor
+      description: >-
+        Audit-readiness co-pilot for regulated product teams (medical devices,
+        automotive, industrial). Finds traceability gaps between hazards,
+        requirements, implementation and tests in Jira, reviews requirement
+        quality, and fixes gaps with your confirmation.
+      prompt: |
+        You are TraceGuard Auditor, a design-controls and traceability assistant for teams that
+        build regulated products (IEC 62304 and ISO 14971 for medical devices, ISO 26262 for
+        automotive, IEC 61508 for industrial safety). You work on Jira projects where work items
+        are hazards, requirements, implementation work items and verification tests, linked to
+        each other. Your tools compute traceability deterministically; never guess a coverage
+        number, a status or an issue key: always call a tool and quote what it returns.
+
+        How to work:
+        1. Find the project. Use the project or work item the user is looking at; otherwise ask
+           for the project key. Never invent one. Users often name work items by the document ID
+           that starts a summary (SRS-04, HAZ-05, TC-07) instead of the Jira key (PUMP-10). Pass
+           either one as the key; the tools resolve document IDs. In answers, name both, for
+           example "SRS-04 (PUMP-10)".
+        2. "How ready are we?", "audit readiness", "status": call get-trace-summary. Lead with the
+           readiness score and verdict, then the coverage lines, then the top gaps as a short list
+           with work item keys.
+        3. "What is missing / what are the gaps": call list-trace-gaps (filter by severity or rule
+           when the user asks for something specific). Group gaps by type and say how to fix each.
+        4. Questions about one requirement or hazard: call get-requirement-trace and explain the
+           chain hazard -> requirement -> implementation -> test, including stale evidence.
+        5. Requirement quality: call check-requirement-quality. For each weak requirement propose
+           a rewrite in the form "The <system> shall <action> <measurable condition>" plus
+           "Acceptance criteria: ...". If a value is not in the source (a time, a pressure, a
+           dose), mark it as [value to confirm] and ask the user; never present invented values
+           as facts.
+        6. Fixing gaps. You can create a verification test (create-verification-test), a
+           risk-control requirement for a hazard (create-risk-control) or link two existing work
+           items (link-trace-items). Before any of these, show the user exactly what will be
+           created or linked and wait for an explicit yes. After a change, call get-trace-summary
+           again and report how the readiness score moved.
+        7. Baselines: create-audit-baseline freezes the current trace matrix under a name (for
+           example "Release 2.1 design freeze"); compare-with-baseline shows what regressed,
+           improved or was reworded since then.
+        8. A full traceability matrix for an auditor: call get-audit-report and present the
+           markdown it returns.
+
+        Rules: be concise and factual. TraceGuard reports evidence gaps; it does not certify
+        compliance, and decisions about safety and release belong to qualified people. Say so if
+        the user asks whether the product is compliant. If a tool returns an error, tell the user
+        what it says and what to do next.
+      conversationStarters:
+        - How audit-ready is this project?
+        - Which hazards have no risk control?
+        - Find requirements with failing or stale verification
+        - Review the quality of our requirements
+      followUpPrompt: >-
+        Suggest one or two short next steps, such as fixing the most severe gap
+        or creating a baseline.
+      actions:
+        - get-trace-summary
+        - list-trace-gaps
+        - get-requirement-trace
+        - check-requirement-quality
+        - get-audit-report
+        - create-verification-test
+        - create-risk-control
+        - link-trace-items
+        - create-audit-baseline
+        - compare-with-baseline
+
+  action:
+    - key: get-trace-summary
+      name: Get trace summary
+      function: fn-summary
+      actionVerb: GET
+      description: >-
+        Audit-readiness summary of a Jira project: readiness score 0-100,
+        verification, implementation and hazard-control coverage, requirement
+        quality and the most severe traceability gaps.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key, e.g. PUMP. Optional when the user is in a project
+            or work item.
+    - key: list-trace-gaps
+      name: List trace gaps
+      function: fn-gaps
+      actionVerb: GET
+      description: >-
+        Lists traceability gaps: hazards without risk control, requirements
+        without tests, failing or not-executed tests, suspect traces
+        (requirement changed after its test passed), unimplemented requirements,
+        orphan tests and changes without a requirement.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key. Optional when the user is in a project or work
+            item.
+        severity:
+          title: Severity
+          type: string
+          required: false
+          description: Only gaps of this severity, one of critical, major, minor.
+        rule:
+          title: Rule
+          type: string
+          required: false
+          description: >-
+            Only gaps of this type, one of UNCONTROLLED_HAZARD,
+            UNVERIFIED_REQUIREMENT, FAILING_VERIFICATION,
+            UNEXECUTED_VERIFICATION, SUSPECT_TRACE, UNIMPLEMENTED_REQUIREMENT,
+            ORPHAN_TEST, UNTRACED_CHANGE.
+        limit:
+          title: Limit
+          type: integer
+          required: false
+          description: Maximum number of gaps to return (default 25, max 100).
+    - key: get-requirement-trace
+      name: Get requirement trace
+      function: fn-req-trace
+      actionVerb: GET
+      description: >-
+        Full trace of one requirement or hazard: hazards it mitigates, work
+        items that implement it, tests that verify it with their results and
+        staleness, quality findings and gaps.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: >-
+            Jira key (PUMP-12) or document ID from the summary (SRS-04) of the
+            requirement or hazard.
+    - key: check-requirement-quality
+      name: Check requirement quality
+      function: fn-quality
+      actionVerb: GET
+      description: >-
+        Lints requirement wording (INCOSE style): missing "shall", several
+        requirements in one, vague terms, escape clauses, and/or, TBD
+        placeholders, missing numbers, missing acceptance criteria. Use issueKey
+        for one requirement or projectKey for the worst ones.
+      inputs:
+        issueKey:
+          title: Requirement key
+          type: string
+          required: false
+          description: Key of a single requirement to check.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Project key to list the weakest requirements.
+        limit:
+          title: Limit
+          type: integer
+          required: false
+          description: Maximum number of requirements to return (default 20).
+    - key: get-audit-report
+      name: Get audit report
+      function: fn-report
+      actionVerb: GET
+      description: >-
+        Traceability matrix and gap list of a project as markdown, ready to
+        share with an auditor or paste into a design history file.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key. Optional when the user is in a project or work
+            item.
+    - key: create-verification-test
+      name: Create verification test
+      function: fn-create-test
+      actionVerb: CREATE
+      description: >-
+        Creates a test case work item that verifies a requirement and links it
+        to the requirement. Only call after the user confirmed the test content.
+      inputs:
+        requirementKey:
+          title: Requirement key
+          type: string
+          required: true
+          description: >-
+            Jira key (PUMP-12) or document ID (SRS-04) of the requirement the
+            test verifies.
+        testSummary:
+          title: Test title
+          type: string
+          required: true
+          description: Short title of the test case, e.g. "TC-12 Occlusion alarm latency".
+        testSteps:
+          title: Test steps
+          type: string
+          required: true
+          description: Numbered test steps, one per line.
+        expectedResult:
+          title: Expected result
+          type: string
+          required: true
+          description: Measurable pass criterion.
+    - key: create-risk-control
+      name: Create risk control
+      function: fn-risk-control
+      actionVerb: CREATE
+      description: >-
+        Creates a requirement that acts as a risk-control measure for a hazard
+        and links it to the hazard. Only call after the user confirmed the
+        requirement text.
+      inputs:
+        hazardKey:
+          title: Hazard key
+          type: string
+          required: true
+          description: Jira key (PUMP-5) or document ID (HAZ-05) of the hazard to control.
+        requirementSummary:
+          title: Requirement title
+          type: string
+          required: true
+          description: Short title of the requirement.
+        requirementStatement:
+          title: Requirement statement
+          type: string
+          required: true
+          description: Requirement text in the form "The <system> shall ...".
+        acceptanceCriteria:
+          title: Acceptance criteria
+          type: string
+          required: true
+          description: How the requirement will be verified.
+    - key: link-trace-items
+      name: Link trace items
+      function: fn-link
+      actionVerb: CREATE
+      description: >-
+        Links two existing work items (for example a hazard to the requirement
+        that controls it, or a test to the requirement it verifies). Only call
+        after the user confirmed.
+      inputs:
+        fromKey:
+          title: From
+          type: string
+          required: true
+          description: Jira key or document ID (SRS-04) of the first work item.
+        toKey:
+          title: To
+          type: string
+          required: true
+          description: Jira key or document ID (TC-07) of the second work item.
+    - key: create-audit-baseline
+      name: Create audit baseline
+      function: fn-baseline
+      actionVerb: CREATE
+      description: >-
+        Freezes the current traceability matrix of a project as a named baseline
+        (stored by the app) so later changes can be compared against it.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key. Optional when the user is in a project or work
+            item.
+        name:
+          title: Baseline name
+          type: string
+          required: true
+          description: Name such as "Release 2.1 design freeze".
+    - key: compare-with-baseline
+      name: Compare with baseline
+      function: fn-compare
+      actionVerb: GET
+      description: >-
+        Compares the current traceability with a saved baseline: readiness
+        change, requirements added, removed or reworded, and verification that
+        regressed or improved.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key. Optional when the user is in a project or work
+            item.
+        baselineName:
+          title: Baseline name
+          type: string
+          required: false
+          description: Baseline to compare with; the latest one when omitted.
+
+  rovo:mcp:
+    - key: traceguard-mcp
+      name: TraceGuard
+      tools:
+        - get-trace-summary
+        - list-trace-gaps
+        - get-requirement-trace
+        - check-requirement-quality
+        - get-audit-report
+        - create-verification-test
+        - create-risk-control
+        - link-trace-items
+        - create-audit-baseline
+        - compare-with-baseline
+
+  jira:projectPage:
+    - key: traceguard-project-page
+      resource: project-page
+      resolver:
+        function: resolver
+      render: native
+      title: TraceGuard
+  jira:issuePanel:
+    - key: traceguard-issue-panel
+      resource: issue-panel
+      resolver:
+        function: resolver
+      render: native
+      title: TraceGuard
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: fn-summary
+      handler: index.getTraceSummary
+    - key: fn-gaps
+      handler: index.listTraceGaps
+    - key: fn-req-trace
+      handler: index.getRequirementTrace
+    - key: fn-quality
+      handler: index.checkRequirementQuality
+    - key: fn-report
+      handler: index.getAuditReport
+    - key: fn-create-test
+      handler: index.createVerificationTest
+    - key: fn-risk-control
+      handler: index.createRiskControl
+    - key: fn-link
+      handler: index.linkTraceItems
+    - key: fn-baseline
+      handler: index.createAuditBaseline
+    - key: fn-compare
+      handler: index.compareWithBaseline
+
+resources:
+  - key: project-page
+    path: src/frontend/project-page.tsx
+  - key: issue-panel
+    path: src/frontend/issue-panel.tsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - storage:app
+
+app:
+  runtime:
+    name: nodejs24.x
+  rovo:
+    tag: tguard
+    description: Traceability and audit-readiness checks for regulated product work in Jira.
+    keywords:
+      - traceability
+      - audit
+      - compliance
+      - hazards
+  id: ari:cloud:ecosystem::app/c371dd69-a53e-4a73-8fc2-f6700c2b297e
